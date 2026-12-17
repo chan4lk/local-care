@@ -42,7 +42,7 @@ function newPatient(overrides: Partial<IPatient> = {}): IPatient {
         invoice: {
             description: 'MRS. A B C PERERA',
             total: 575000,
-            referenceNumber: 'REF-26112916423574214',
+            referenceNumber: 'REF-TEST-0001',
             transactions: [
                 {
                     status: ITransactionStatus.Pending,
@@ -222,6 +222,86 @@ describe('Database', () => {
         await database.insert(newPatient());
 
         assert.equal((await database.fetchByNameOrMobile({ keyword: '   ' })).length, 0);
+    });
+
+    it('keeps a successful save when another save running at the same time fails', async () => {
+        const bad = newPatient({ fullname: 'MR. BAD ROW', mobile: '0770000002' });
+        (bad.invoice.transactions[1] as { amount: unknown }).amount = null;
+
+        for (const order of ['good first', 'bad first']) {
+            const good = newPatient({ fullname: `MRS. GOOD ${order}`, mobile: '0770000001' });
+            const [goodResult, badResult] = await Promise.allSettled(
+                order === 'good first'
+                    ? [database.insert(good), database.insert(structuredClone(bad))]
+                    : [database.insert(structuredClone(bad)), database.insert(good)].reverse(),
+            );
+
+            assert.equal(goodResult.status, 'fulfilled', order);
+            assert.equal(badResult.status, 'rejected', order);
+            const names = await readRows<{ fullname: string }>(file, 'SELECT fullname FROM Patient');
+            assert.ok(names.some((r) => r.fullname === `MRS. GOOD ${order}`), `${order}: good save is on disk`);
+            assert.ok(!names.some((r) => r.fullname === 'MR. BAD ROW'), `${order}: bad save left nothing`);
+        }
+        assert.equal(await count(file, 'transaction'), 4);
+    });
+
+    it('saves two bills entered at the same time as two separate bills', async () => {
+        await Promise.all([
+            database.insert(newPatient({ fullname: 'PATIENT ONE', mobile: '0770000011' })),
+            database.insert(newPatient({ fullname: 'PATIENT TWO', mobile: '0770000012' })),
+        ]);
+
+        assert.equal(await count(file, 'Patient'), 2);
+        assert.equal(await count(file, 'invoice'), 2);
+        assert.equal(await count(file, 'transaction'), 4);
+        const orphans = await readRows(file, 'SELECT id FROM "transaction" WHERE invoiceId IS NULL');
+        assert.equal(orphans.length, 0);
+    });
+
+    it('opens the data file on a later try after the first try failed', async () => {
+        // A folder sits where the data file should be, so the first open fails.
+        const blocked = path.join(folder, 'blocked.sqlite');
+        fs.mkdirSync(blocked);
+        const retried = new Database(blocked);
+
+        await assert.rejects(retried.insert(newPatient()));
+
+        // The obstacle is removed. No restart: the same Database object is used again.
+        fs.rmdirSync(blocked);
+        await retried.insert(newPatient());
+        assert.equal((await retried.fetchAll()).length, 1);
+        await retried.close();
+
+        assert.equal(await count(blocked, 'transaction'), 2);
+    });
+
+    it('can save again after a save failed because another program was reading the file', async () => {
+        await database.insert(newPatient({ fullname: 'FIRST PATIENT', mobile: '0770000021' }));
+
+        // A second program opens the file and holds a read lock, like a second
+        // copy of the app or a database viewer would.
+        const reader = new sqlite3.Database(file, sqlite3.OPEN_READONLY);
+        const run = (sql: string) =>
+            new Promise<void>((resolve, reject) => reader.all(sql, (e: Error | null) => (e ? reject(e) : resolve())));
+        try {
+            await run('BEGIN');
+            await run('SELECT * FROM Patient');
+
+            await assert.rejects(database.insert(newPatient({ fullname: 'BLOCKED PATIENT', mobile: '0770000022' })));
+
+            await run('COMMIT');
+        } finally {
+            // Always release the file, so a failure above is not hidden by a cleanup error.
+            await new Promise<void>((resolve) => reader.close(() => resolve()));
+        }
+
+        // Same Database object, no restart.
+        await database.insert(newPatient({ fullname: 'LATER PATIENT', mobile: '0770000023' }));
+        const names = (await readRows<{ fullname: string }>(file, 'SELECT fullname FROM Patient ORDER BY id'))
+            .map((r) => r.fullname);
+        assert.deepEqual(names, ['FIRST PATIENT', 'LATER PATIENT']);
+        assert.equal(await count(file, 'transaction'), 4);
+        assert.equal((await database.fetchAll()).length, 2);
     });
 
     it('reports an error instead of saving nothing when the data file cannot be opened', async () => {
