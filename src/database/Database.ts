@@ -1,61 +1,94 @@
-import path from 'path';
-import { defaultStorageFolder } from '../main';
 import Patient from './models/Patient';
-import { DataSource, Like } from "typeorm"
+import { DataSource, Raw } from "typeorm"
 import Invoice from './models/Invoice';
 import Transaction from './models/Transaction';
 import { IPatient, ITransaction, ITransactionStatus } from '../types/electron-api';
 export default class Database {
-    private connection: DataSource;
+    private readonly connection: DataSource;
+    private readonly ready: Promise<DataSource>;
 
-    constructor() {
-        this.init();
-    }
-
-    public async init(): Promise<void> {
-        const AppDataSource = new DataSource({
+    constructor(databasePath: string) {
+        this.connection = new DataSource({
             type: 'sqlite',
-            database: path.join(defaultStorageFolder, 'doc_app.sqlite'),
+            database: databasePath,
             entities: [Patient, Invoice, Transaction],
             synchronize: true
         })
 
-        AppDataSource.initialize()
+        this.ready = this.connection.initialize();
+        this.ready
             .then(() => {
                 console.log("Data Source has been initialized!")
             })
             .catch((err) => {
+                // Logged here for the console. Every call below waits on `ready` too,
+                // so the same error also reaches the screen that asked for data.
                 console.error("Error during Data Source initialization", err)
             })
-        this.connection = AppDataSource;
     }
 
+    /**
+     * Waits until the data file is open. If it could not be opened this throws,
+     * so a save can never look successful while nothing was written.
+     */
+    private getConnection(): Promise<DataSource> {
+        return this.ready;
+    }
+
+    public async close(): Promise<void> {
+        await this.ready.catch((): undefined => undefined);
+        if (this.connection.isInitialized) {
+            await this.connection.destroy();
+        }
+    }
+
+    /**
+     * Saves the patient, the invoice and every payment row as one unit.
+     * Either all of them are on disk when this returns, or none of them are and it throws.
+     * The bill is printed straight after this call, so it must not return early.
+     */
     public async insert(patientDetails: IPatient): Promise<Patient> {
-        const patientRepository = this.connection.getRepository(Patient);
-        const invoiceRepository = this.connection.getRepository(Invoice);
-        const transactionRepository = this.connection.getRepository(Transaction);
+        const connection = await this.getConnection();
 
-        const patient = await patientRepository.save(patientDetails);
+        return connection.transaction(async (manager) => {
+            const patient = await manager.getRepository(Patient).save(patientDetails);
 
-        const invoice = patientDetails.invoice as unknown as Invoice;
-        invoice.patient = patient;
-        await invoiceRepository.save(patientDetails.invoice as unknown);
+            const invoice = patientDetails.invoice as unknown as Invoice;
+            invoice.patient = patient;
+            await manager.getRepository(Invoice).save(invoice);
 
-        invoice.transactions.forEach(async element => {
-            element.invoice = invoice;
-            await transactionRepository.save(element);
+            const transactionRepository = manager.getRepository(Transaction);
+            for (const element of invoice.transactions) {
+                element.invoice = invoice;
+                await transactionRepository.save(element);
+            }
+            return patient;
         });
-        return patient;
     }
 
+    /**
+     * Finds patients whose name or mobile contains the keyword anywhere,
+     * so "perera" finds "MRS. A B C PERERA" and "771234567" finds "0771234567".
+     */
     public async fetchByNameOrMobile({ keyword }: { keyword: string }): Promise<Patient[]> {
-        const patientRepository = this.connection.getRepository(Patient);
+        const connection = await this.getConnection();
+        const patientRepository = connection.getRepository(Patient);
+
+        const text = (keyword ?? '').trim();
+        if (!text) {
+            return [];
+        }
+
+        // % and _ are wildcards in LIKE. Escape them so they are matched as typed.
+        const pattern = `%${text.replace(/[\\%_]/g, '\\$&')}%`;
+        const contains = (parameter: string) =>
+            Raw((column) => `${column} LIKE :${parameter} ESCAPE '\\'`, { [parameter]: pattern });
 
         return patientRepository
             .find({
                 where: [
-                    { fullname: Like(`${keyword}%`) },
-                    { mobile: Like(`${keyword}%`) }
+                    { fullname: contains('nameKeyword') },
+                    { mobile: contains('mobileKeyword') }
                 ],
                 relations: {
                     invoice: {
@@ -66,7 +99,8 @@ export default class Database {
     }
 
     public async fetchAll(): Promise<Patient[]> {
-        const patientRepository = this.connection.getRepository(Patient);
+        const connection = await this.getConnection();
+        const patientRepository = connection.getRepository(Patient);
 
         return patientRepository.find({
             relations: {
@@ -78,7 +112,8 @@ export default class Database {
     }
 
     public async fetchTransactionsByDate({ start, end, mobile }: { start: Date, end: Date, mobile?: string }): Promise<ITransaction[]> {
-        const transactionRepository = this.connection.getRepository(Transaction);
+        const connection = await this.getConnection();
+        const transactionRepository = connection.getRepository(Transaction);
 
         const startDate = new Date(start.getTime()); // Creates a new Date object representing the current date and time
         startDate.setHours(0);
@@ -120,7 +155,8 @@ export default class Database {
     }
 
     public async fetchPendingTransactions(): Promise<ITransaction[]> {
-        const transactionRepository = this.connection.getRepository(Transaction);
+        const connection = await this.getConnection();
+        const transactionRepository = connection.getRepository(Transaction);
 
         return await transactionRepository
             .createQueryBuilder('transaction')

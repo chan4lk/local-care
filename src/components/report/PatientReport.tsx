@@ -44,7 +44,7 @@ const PatientReport: React.FC = () => {
           </thead>
           <tbody className="bg-white divide-y divide-gray-200">
             {patients.map((patient, index) => {
-              const agreedTotal = patient.invoice.total ?? 0;
+              const agreedTotal = patient.invoice?.total ?? 0;
               const paidAmount = calculateTotalPaid(patient) ?? 0;
               const balanceToPay = agreedTotal - paidAmount;
 

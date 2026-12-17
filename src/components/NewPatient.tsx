@@ -101,7 +101,20 @@ export const NewPatient = () => {
           } as IPatient;
 
           patient.invoice.transactions = patient.invoice.transactions.filter(t => !(t.amount === 0 && t.status === ITransactionStatus.Paid));
-          const insert = await window.electronAPI.insertPatient(patient);
+          try {
+            await window.electronAPI.insertPatient(patient);
+          } catch (error) {
+            // Nothing was stored. Keep the form as typed, allow another try,
+            // and do not show the Print Bill button.
+            console.error("Saving the bill failed", error);
+            setDisableSubmit(false);
+            toast.error("Bill was NOT saved. Please try again. Do not give a bill to the patient until it is saved.", {
+              position: "top-center",
+              autoClose: false,
+              closeOnClick: true,
+            });
+            return;
+          }
 
           setPatientData({
             patient: {
