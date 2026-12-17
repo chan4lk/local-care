@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { toast } from "react-toastify";
 import { IPatient, ITransactionStatus } from "../types/electron-api";
 
 export const Search = ({ setPatient }: { setPatient: React.Dispatch<any> }) => {
@@ -44,7 +45,17 @@ export const Search = ({ setPatient }: { setPatient: React.Dispatch<any> }) => {
         <ul className="bg-white border border-gray-100 w-full mt-2 ">
           {patients.map((item, key) => (
             <li
-              onClick={() => setPatient(item)}
+              onClick={() => {
+                // Older versions could store a patient without a bill.
+                // Such a record has nothing to pay against, so do not open it.
+                if (!item.invoice) {
+                  toast.error("This patient has no saved bill. Please enter the bill again under New Patient.", {
+                    position: "top-center",
+                  });
+                  return;
+                }
+                setPatient(item);
+              }}
               key={key}
               className="pl-8 pr-2 py-1 border-b-2 border-gray-100 relative cursor-pointer hover:bg-yellow-50 hover:text-gray-900"
             >
@@ -69,7 +80,7 @@ export const Search = ({ setPatient }: { setPatient: React.Dispatch<any> }) => {
                 />
               </svg>
               {item.fullname} - {item.mobile} - {item.createdAt?.toDateString()} - {" Rs. "}
-              {item.invoice.transactions
+              {(item.invoice?.transactions ?? [])
                 .filter((t) => t.status == ITransactionStatus.Pending)
                 .map((t) => t.amount)
                 .reduce((sum, curent) => sum + curent, 0)
@@ -77,6 +88,7 @@ export const Search = ({ setPatient }: { setPatient: React.Dispatch<any> }) => {
                   maximumFractionDigits: 2,
                   minimumFractionDigits: 2,
                 })} - {item.treatment}
+              {!item.invoice && " - NO BILL SAVED"}
             </li>
           ))}
         </ul>

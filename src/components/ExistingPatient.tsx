@@ -7,12 +7,24 @@ import { Back } from './BackButton';
 import { Search } from './Search';
 import { IPatient, ITransactionStatus, PaymentMethod } from '../types/electron-api';
 import BillFormat from './BillFormat';
-import { toast, ToastContainer } from "react-toastify";
+import { Id, toast, ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 
 export const ExistingPatient = () => {
   const [patient, setPatient] = useState<IPatient | null>(null);
   const [disableSubmit, setDisableSubmit] = useState(false);
+  // The "not saved" message now on screen, if any. Each failure gets its own
+  // message, and it is removed when a later save succeeds.
+  const failedToast = useRef<Id | null>(null);
+  const clearFailedToast = () => {
+    if (failedToast.current !== null) {
+      toast.dismiss(failedToast.current);
+      failedToast.current = null;
+    }
+  };
+  // True only after the payment is stored. The Print Bill button depends on this,
+  // so a bill cannot be printed for a payment that was not saved.
+  const [saved, setSaved] = useState(false);
   const printRef = useRef<HTMLDivElement>(null);
   const handlePrint = useReactToPrint({
     content: () => printRef.current,
@@ -85,10 +97,26 @@ export const ExistingPatient = () => {
             } as IPatient;
 
             updatedPatient.invoice.transactions = updatedPatient.invoice.transactions.filter(t => !(t.amount === 0 && t.status === ITransactionStatus.Paid));
-            const insert = await window.electronAPI.insertPatient(updatedPatient);
-            console.log(insert);
-            
+            let insert: IPatient;
+            try {
+              insert = await window.electronAPI.insertPatient(updatedPatient);
+            } catch (error) {
+              // Nothing was stored. Allow another try and keep Print Bill hidden.
+              console.error("Saving the payment failed", error);
+              setSubmitting(false);
+              setDisableSubmit(false);
+              clearFailedToast();
+              failedToast.current = toast.error("Bill was NOT saved. Please try again. Do not give a bill to the patient until it is saved.", {
+                position: "top-center",
+                autoClose: false,
+                closeOnClick: true,
+              });
+              return;
+            }
+
+            clearFailedToast();
             setPatient(insert);
+            setSaved(true);
             toast.success("Bill submitted successfully!", {
               position: "top-center",
               autoClose: 5000,
@@ -210,7 +238,7 @@ export const ExistingPatient = () => {
                   >
                     Submit
                   </button>
-                  { disableSubmit &&
+                  { saved &&
                     <button
                       type="button"
                       onClick={handlePrint}

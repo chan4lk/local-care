@@ -6,7 +6,7 @@ import { validationSchema } from "./Schema";
 import { Back } from "./BackButton";
 import { IPatient, ITransactionStatus, PaymentMethod } from "../types/electron-api";
 import BillFormat from './BillFormat';
-import { toast, ToastContainer } from "react-toastify";
+import { Id, toast, ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import { GenerateReferenceNumber } from '../database/helper';
 
@@ -14,6 +14,15 @@ export const NewPatient = () => {
   const printRef = useRef(null);
   const [patientData, setPatientData] = useState(null);
   const [disableSubmit, setDisableSubmit] = useState(false);
+  // The "not saved" message now on screen, if any. Each failure gets its own
+  // message, and it is removed when a later save succeeds.
+  const failedToast = useRef<Id | null>(null);
+  const clearFailedToast = () => {
+    if (failedToast.current !== null) {
+      toast.dismiss(failedToast.current);
+      failedToast.current = null;
+    }
+  };
 
   const handlePrint = useReactToPrint({
     content: () => printRef.current,
@@ -29,6 +38,7 @@ export const NewPatient = () => {
     const handleClick = () => {
       resetForm();
       clearForm();
+      clearFailedToast();
       setDisableSubmit(false);
     };
 
@@ -101,8 +111,23 @@ export const NewPatient = () => {
           } as IPatient;
 
           patient.invoice.transactions = patient.invoice.transactions.filter(t => !(t.amount === 0 && t.status === ITransactionStatus.Paid));
-          const insert = await window.electronAPI.insertPatient(patient);
+          try {
+            await window.electronAPI.insertPatient(patient);
+          } catch (error) {
+            // Nothing was stored. Keep the form as typed, allow another try,
+            // and do not show the Print Bill button.
+            console.error("Saving the bill failed", error);
+            setDisableSubmit(false);
+            clearFailedToast();
+            failedToast.current = toast.error("Bill was NOT saved. Please try again. Do not give a bill to the patient until it is saved.", {
+              position: "top-center",
+              autoClose: false,
+              closeOnClick: true,
+            });
+            return;
+          }
 
+          clearFailedToast();
           setPatientData({
             patient: {
               fullname: values.fullname,

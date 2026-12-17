@@ -14,7 +14,7 @@ if (require('electron-squirrel-startup')) {
 const createWindow = () => {
   // Create the browser window.
 
-  global.database = new Database();
+  global.database = new Database(path.join(defaultStorageFolder, 'doc_app.sqlite'));
 
   ipcMain.removeHandler('database:insert');
   ipcMain.removeHandler('database:search');
